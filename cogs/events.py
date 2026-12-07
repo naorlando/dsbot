@@ -6,9 +6,10 @@ import discord
 from discord.ext import commands
 import logging
 import asyncio
+import time
 from datetime import datetime
 
-from core.persistence import config, stats, save_stats, get_channel_id
+from core.persistence import config, stats, save_stats
 from core.commentator import maybe_compose
 from core.session_dto import (
     save_message_event, save_reaction_event, save_sticker_event,
@@ -21,6 +22,7 @@ from core.health_check import SessionHealthCheck
 from core.cooldown import check_cooldown
 from core.helpers import is_link_spam, get_activity_verb, send_notification
 from core.updates import format_latest_update_for_deploy
+from core.runtime_health import runtime_diagnostics
 
 logger = logging.getLogger('dsbot')
 
@@ -31,6 +33,9 @@ class EventsCog(commands.Cog, name='Events'):
     def __init__(self, bot):
         self.bot = bot
         self.deploy_notification_sent = False
+        # Only aggregate delivery-path activity; no content or member identities.
+        self.event_counts = dict.fromkeys(('presence', 'voice', 'message'), 0)
+        self.last_event_at = {}
         # Sistema centralizado de gestión de sesiones
         party_cfg = config.get('party_detection', {})
         game_cfg = config.get('game_session', {})
@@ -51,6 +56,18 @@ class EventsCog(commands.Cog, name='Events'):
             config=config
         )
 
+    def _record_event(self, kind):
+        self.event_counts[kind] += 1
+        self.last_event_at[kind] = time.monotonic()
+
+    @commands.Cog.listener()
+    async def on_disconnect(self):
+        logger.warning('Gateway Discord desconectado; esperando reconexión automática')
+
+    @commands.Cog.listener()
+    async def on_resumed(self):
+        logger.info('Gateway Discord: sesión reanudada')
+
     def _is_allowed_no_app_id_activity(self, game_name: str) -> bool:
         """Permite emuladores conocidos que Discord muestra sin application_id."""
         normalized = (game_name or '').strip().lower()
@@ -69,6 +86,9 @@ class EventsCog(commands.Cog, name='Events'):
         """Evento cuando el bot se conecta"""
         logger.info(f'{self.bot.user} se ha conectado a Discord!')
         logger.info(f'Bot ID: {self.bot.user.id}')
+        lines, issues = runtime_diagnostics(self.bot)
+        for line in lines:
+            logger.log(logging.WARNING if issues else logging.INFO, 'Runtime: %s', line)
         
         # Recovery de sesiones de voice después de reinicio
         await self.health_check.recover_on_startup()
@@ -99,26 +119,11 @@ class EventsCog(commands.Cog, name='Events'):
             except Exception as e:
                 logger.error(f'❌ Error en corrección de datos: {e}')
         
-        # Iniciar health check periódico (cada 30 min)
+        # Iniciar health check periódico (cada 5 min)
         self.health_check.start()
 
         await self._send_deploy_notification_once()
         
-        # Verificar que el canal de notificaciones esté configurado
-        channel_id = get_channel_id()
-        if channel_id:
-            try:
-                channel = self.bot.get_channel(channel_id)
-                if channel:
-                    logger.info(f'Canal de notificaciones: #{channel.name} (ID: {channel_id})')
-                else:
-                    logger.warning(f'⚠️  No se encontró el canal con ID {channel_id}')
-            except Exception as e:
-                logger.error(f'Error al acceder al canal: {e}')
-        else:
-            logger.warning('⚠️  Canal de notificaciones no configurado')
-            logger.info('💡 Configura DISCORD_CHANNEL_ID en variables de entorno o usa !setchannel')
-
     async def _send_deploy_notification_once(self):
         """Notifica una vez por proceso que el deploy quedó activo."""
         if self.deploy_notification_sent:
@@ -145,10 +150,12 @@ class EventsCog(commands.Cog, name='Events'):
         message_parts.append('Usá `!updates` para leer más novedades.')
         message = '\n\n'.join(message_parts)
 
-        sent = await send_notification(message, self.bot)
+        sent = await send_notification(message, self.bot, return_message=True)
         if sent is not None:
             logger.info(f'🚀 Notificación de deploy enviada: {version}')
-        self.deploy_notification_sent = True
+            self.deploy_notification_sent = True
+        else:
+            logger.warning('Notificación de deploy no enviada; no se marca como entregada')
     
     @commands.Cog.listener()
     async def on_presence_update(self, before, after):
@@ -156,6 +163,7 @@ class EventsCog(commands.Cog, name='Events'):
         # Ignorar bots si está configurado
         if config.get('ignore_bots', True) and after.bot:
             return
+        self._record_event('presence')
         
         # TRACK CONEXIONES DIARIAS: Detectar cuando alguien se conecta (offline → online)
         if before.status == discord.Status.offline and after.status != discord.Status.offline:
@@ -314,6 +322,7 @@ class EventsCog(commands.Cog, name='Events'):
         """Detecta cuando alguien entra o sale de un canal de voz"""
         if config.get('ignore_bots', True) and member.bot:
             return
+        self._record_event('voice')
         
         # Entrada a canal de voz
         if not before.channel and after.channel:
@@ -337,6 +346,7 @@ class EventsCog(commands.Cog, name='Events'):
         # Ignorar bots si está configurado
         if config.get('ignore_bots', True) and message.author.bot:
             return
+        self._record_event('message')
         
         # Trackear mensaje (sin notificar, solo stats)
         user_id = str(message.author.id)

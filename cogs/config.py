@@ -9,6 +9,7 @@ import logging
 from core.persistence import config, save_config, get_channel_id, get_stats_channel_id
 from core.helpers import send_notification
 from core.checks import is_owner
+from core.runtime_health import runtime_diagnostics
 
 logger = logging.getLogger('dsbot')
 
@@ -372,19 +373,37 @@ class ConfigCog(commands.Cog, name='Configuration'):
         
         await ctx.send(embed=embed)
     
+    @commands.command(name='diagnostico', aliases=['diagnostic'])
+    @commands.guild_only()
+    @commands.cooldown(1, 30, commands.BucketType.guild)
+    async def diagnose(self, ctx):
+        """Diagnóstico sin IA, sin borrar datos y sin enviar al canal de notificaciones."""
+        lines, _ = runtime_diagnostics(self.bot)
+        await ctx.send('\n'.join(lines), allowed_mentions=discord.AllowedMentions.none())
+
     @commands.command(name='test')
+    @commands.cooldown(1, 30, commands.BucketType.guild)
     async def test_notification(self, ctx):
         """Envía un mensaje de prueba al canal configurado
         
         Ejemplo: !test
         """
-        channel_id = get_channel_id()
+        try:
+            channel_id = get_channel_id()
+        except (ValueError, TypeError):
+            await ctx.send('❌ DISCORD_CHANNEL_ID inválido; debe ser un ID numérico.')
+            return
         if not channel_id:
             await ctx.send('⚠️ No hay canal configurado. Usa `!setchannel` primero.')
             return
         
         # Solo enviar al canal configurado
-        await send_notification('🧪 **Mensaje de prueba** - El bot funciona correctamente!', self.bot)
+        sent = await send_notification('🧪 **Prueba de envío de notificaciones**', self.bot,
+                                       return_message=True)
+        if sent is None:
+            await ctx.send('❌ No se pudo enviar la prueba. Revisá `!diagnostico` y los logs: '
+                           'ID del canal, Ver canal y Enviar mensajes.')
+            return
         
         # Si el comando se ejecutó en otro canal, confirmar ahí
         if ctx.channel.id != channel_id:

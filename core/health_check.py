@@ -15,6 +15,7 @@ from core.pending_notifications import (
 )
 from core.cooldown import check_cooldown
 from core.persistence import stats, save_stats
+from core.runtime_health import runtime_diagnostics
 
 logger = logging.getLogger('dsbot')
 
@@ -307,6 +308,9 @@ class SessionHealthCheck:
             party_sessions = len(self.party_manager.active_sessions)
             
             logger.info(f'🏥 Health check iniciado (games: {game_sessions}, parties: {party_sessions})')
+            lines, issues = runtime_diagnostics(self.bot)
+            for line in lines:
+                logger.log(logging.WARNING if issues else logging.INFO, 'Runtime: %s', line)
             
             finalized = 0
             
@@ -322,7 +326,7 @@ class SessionHealthCheck:
             if finalized > 0 or cleaned > 0:
                 logger.info(f'✅ Health check: {finalized} sesiones finalizadas, {cleaned} sesiones colgadas limpiadas')
             else:
-                logger.info('✅ Health check: Todo OK')
+                logger.info('Sesiones revisadas: sin cierres ni huérfanas; esto no verifica envíos')
         
         except Exception as e:
             logger.error(f'❌ Error en health check periódico: {e}', exc_info=True)

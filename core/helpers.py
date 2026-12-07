@@ -122,14 +122,21 @@ async def send_notification(message, bot, return_message=False):
     Returns:
         discord.Message si return_message=True y envío exitoso, None en otro caso
     """
-    channel_id = get_channel_id()
+    try:
+        channel_id = get_channel_id()
+    except (ValueError, TypeError):
+        logger.error('DISCORD_CHANNEL_ID inválido: debe ser el ID numérico del canal')
+        return None
     if not channel_id:
         logger.warning('⚠️  No hay canal configurado. Configura DISCORD_CHANNEL_ID o usa !setchannel')
         return None
     
     try:
         channel = bot.get_channel(channel_id)
-        if channel:
+        if channel is None:
+            # A cache miss alone does not establish that Discord denied access.
+            channel = await asyncio.wait_for(bot.fetch_channel(channel_id), timeout=10)
+        if channel and hasattr(channel, 'send'):
             sent_message = await channel.send(message)
             logger.info(f'✅ Notificación enviada: {message[:50]}...')
             if return_message:
@@ -137,6 +144,12 @@ async def send_notification(message, bot, return_message=False):
         else:
             logger.error(f'⚠️  No se encontró el canal con ID {channel_id}')
             return None
+    except discord.errors.Forbidden:
+        logger.error(f'⚠️  Sin permisos para ver/enviar mensajes al canal {channel_id}')
+        return None
+    except discord.errors.NotFound:
+        logger.error(f'No existe el canal de notificaciones {channel_id}; revisar DISCORD_CHANNEL_ID')
+        return None
     except discord.errors.HTTPException as e:
         if e.status == 429:  # Rate limited
             retry_after = e.retry_after if hasattr(e, 'retry_after') else 1.0
@@ -152,9 +165,6 @@ async def send_notification(message, bot, return_message=False):
         else:
             logger.error(f'❌ Error HTTP: {e}')
             return None
-    except discord.errors.Forbidden:
-        logger.error(f'⚠️  Sin permisos para enviar mensajes al canal {channel_id}')
-        return None
     except Exception as e:
         logger.error(f'❌ Error al enviar notificación: {e}')
         return None

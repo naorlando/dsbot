@@ -159,7 +159,30 @@ Lista completa y notas de alcance: **[docs/COMANDOS.md](docs/COMANDOS.md)**.
    ```
 5. Deploy automático ✅
 
-Railway detectará `railway.toml` y creará un volume de 500MB para datos persistentes.
+Railway usa `railway.json`. Montá un volumen persistente en `/data` explícitamente
+para conservar estadísticas y configuración entre deploys; el repo no lo crea.
+
+### Si está online pero no notifica
+
+- `!diagnostico` muestra conexión al Gateway, canal/permisos, intents y contadores
+  de eventos recibidos desde el arranque. No usa IA ni borra datos. Los contadores
+  en cero tras arrancar no prueban una falla: hacé una prueba controlada.
+- `!test` prueba el envío real al canal de notificaciones y sólo confirma si se
+  recibió un mensaje de Discord. Si funciona pero no hay avisos automáticos,
+  revisá `!config`, los eventos de voz/presencia y los intents en Developer Portal.
+- `DISCORD_CHANNEL_ID` controla las notificaciones; `AI_CHANNEL_ID` controla el
+  asistente. No se reemplazan entre sí. Sin env, se usa `channel_id` de config.json;
+  un `!setchannel` sin volumen persistente puede perderse en un redeploy.
+- El chequeo de sesiones con `games: 0, parties: 0` no prueba que las notificaciones
+  funcionen. Los logs `Runtime:` también informan problemas de conexión y destino.
+- Si GitHub Actions falla con `Railway rejected the token (Not Authorized)`, creá
+  un token de **proyecto** en Railway para el entorno del servicio y reemplazá el
+  secret `RAILWAY_TOKEN` en GitHub → Settings → Secrets and variables → Actions.
+  El script usa `Project-Access-Token`, no un token de cuenta. Nunca pegues el token
+  en issues o logs. Luego ejecutá el workflow manual, `check_only=true` primero;
+  con autenticación válida, `check_only=false` en horario off-peak para desplegar.
+- Reiniciar no repara credenciales ni permisos. No borres estadísticas, recuerdos
+  ni cooldowns para probar; investigá el arranque y el primer error de envío.
 
 ## 📊 Visualizaciones
 
